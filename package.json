@@ -1,0 +1,21 @@
+{
+  "name": "room-booking-fp",
+  "version": "1.0.0",
+  "description": "System Rezerwacji Sal Konferencyjnych — Functional Core, Imperative Shell (Maybe, Either, map)",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "start": "tsx src/server.ts",
+    "build": "tsc",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "express": "^5.1.0"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.1",
+    "@types/node": "^22.15.0",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3"
+  }
+}

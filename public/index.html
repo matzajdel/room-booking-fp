@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="pl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>System Rezerwacji Sal Konferencyjnych — FP</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <header class="app-header">
+      <div class="container header-inner">
+        <div>
+          <h1>System Rezerwacji Sal Konferencyjnych</h1>
+          <p class="subtitle">
+            Functional Core, Imperative Shell · Express + TypeScript · Zero wyjątków w domenie
+          </p>
+        </div>
+        <div class="fp-pills" aria-label="Koncepcje programowania funkcyjnego">
+          <span class="pill pill-maybe">Maybe</span>
+          <span class="pill pill-either">Either</span>
+          <span class="pill pill-map">map</span>
+          <span class="pill pill-immutable">Immutability</span>
+        </div>
+      </div>
+    </header>
+
+    <main class="container main-content">
+      <!-- 4. Panel FP Inspector -->
+      <section class="card inspector-card" aria-labelledby="inspector-heading">
+        <div class="section-header compact">
+          <h2 id="inspector-heading">FP Inspector</h2>
+          <button type="button" id="clear-log-btn" class="btn btn-ghost btn-sm">
+            Wyczyść historię
+          </button>
+        </div>
+        <div id="fp-banner" class="fp-banner fp-idle" role="status" aria-live="polite">
+          <span class="fp-badge" id="fp-banner-badge">READY</span>
+          <div class="fp-banner-body">
+            <strong id="fp-banner-title">Oczekiwanie na operację</strong>
+            <p id="fp-banner-message">
+              Wykonaj filtrację, sugestię sali, rezerwację lub wyszukiwanie po ID, aby zobaczyć
+              wynik warstwy funkcyjnej.
+            </p>
+          </div>
+          <span class="fp-meta" id="fp-banner-meta">—</span>
+        </div>
+        <ul id="fp-log" class="fp-log" aria-label="Historia operacji FP"></ul>
+      </section>
+
+      <!-- Główna siatka: Przeglądarka sal + Formularz -->
+      <div class="workspace-grid">
+        <!-- 1. Przeglądarka sal i oś czasu -->
+        <section class="card rooms-section" aria-labelledby="rooms-heading">
+          <div class="section-header">
+            <div>
+              <h2 id="rooms-heading">Przeglądarka sal i oś czasu</h2>
+              <p class="section-desc">
+                Kliknij zielony slot (08:00–18:00), aby automatycznie uzupełnić formularz
+                rezerwacji.
+              </p>
+            </div>
+            <div class="legend">
+              <span class="legend-item"><span class="dot dot-available"></span>Wolny</span>
+              <span class="legend-item"><span class="dot dot-booked"></span>Zajęty</span>
+            </div>
+          </div>
+
+          <form id="filter-form" class="filter-bar">
+            <label class="field">
+              <span>Data</span>
+              <input type="date" id="filter-date" required />
+            </label>
+            <label class="field">
+              <span>Min. pojemność</span>
+              <input type="number" id="filter-min-capacity" min="1" max="50" placeholder="dowolna" />
+            </label>
+            <label class="field">
+              <span>Wymagany sprzęt</span>
+              <select id="filter-equipment">
+                <option value="">Dowolny</option>
+                <option value="projector">Projektor</option>
+                <option value="whiteboard">Tablica</option>
+                <option value="video-conf">Wideokonferencja</option>
+                <option value="coffee">Ekspres do kawy</option>
+              </select>
+            </label>
+            <div class="filter-actions">
+              <button type="submit" class="btn btn-primary">Filtruj</button>
+              <button type="button" id="reset-filters-btn" class="btn btn-ghost">Reset</button>
+            </div>
+          </form>
+
+          <div id="rooms-container" class="rooms-list" aria-live="polite"></div>
+        </section>
+
+        <!-- 2. Formularz rezerwacji + Sugestia sali -->
+        <section class="card form-section" aria-labelledby="booking-heading">
+          <div class="section-header compact">
+            <div>
+              <h2 id="booking-heading">Nowa rezerwacja</h2>
+              <p class="section-desc">Potok Either + Maybe.toEither + walidacja bez wyjątków</p>
+            </div>
+          </div>
+
+          <form id="booking-form" class="booking-form" novalidate>
+            <label class="field">
+              <span>Sala</span>
+              <select id="booking-room" required></select>
+            </label>
+
+            <label class="field">
+              <span>Imię i nazwisko rezerwującego</span>
+              <input
+                type="text"
+                id="booking-guest"
+                placeholder="np. Karolina Nowak"
+                maxlength="100"
+                required
+              />
+            </label>
+
+            <div class="form-row">
+              <label class="field">
+                <span>Data</span>
+                <input type="date" id="booking-date" required />
+              </label>
+              <label class="field">
+                <span>Liczba osób</span>
+                <input type="number" id="booking-attendees" min="1" max="50" value="4" required />
+              </label>
+            </div>
+
+            <div class="form-row">
+              <label class="field">
+                <span>Godzina od</span>
+                <select id="booking-start" required></select>
+              </label>
+              <label class="field">
+                <span>Godzina do</span>
+                <select id="booking-end" required></select>
+              </label>
+            </div>
+
+            <label class="field">
+              <span>Wymagany sprzęt (opcjonalnie dla sugestii)</span>
+              <select id="booking-equipment">
+                <option value="">Bez preferencji</option>
+                <option value="projector">Projektor</option>
+                <option value="whiteboard">Tablica</option>
+                <option value="video-conf">Wideokonferencja</option>
+                <option value="coffee">Ekspres do kawy</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span>Notatka (opcjonalnie)</span>
+              <textarea
+                id="booking-notes"
+                rows="2"
+                maxlength="200"
+                placeholder="np. Spotkanie sprintowe lub warsztat..."
+              ></textarea>
+            </label>
+
+            <div id="suggestion-result" class="inline-callout hidden" aria-live="polite"></div>
+
+            <div class="form-actions">
+              <button type="button" id="suggest-btn" class="btn btn-secondary">
+                Zasugeruj najlepszą salę
+              </button>
+              <button type="submit" class="btn btn-primary">Zarezerwuj</button>
+            </div>
+          </form>
+        </section>
+      </div>
+
+      <!-- 3. Lista rezerwacji i wyszukiwarka po ID -->
+      <section class="card reservations-section" aria-labelledby="reservations-heading">
+        <div class="section-header">
+          <div>
+            <h2 id="reservations-heading">Lista rezerwacji</h2>
+            <p class="section-desc">
+              Dane zmapowane przez <code>map()</code> na czytelne DTO z czasem trwania i nazwą sali.
+            </p>
+          </div>
+          <form id="lookup-form" class="lookup-form">
+            <input
+              type="text"
+              id="lookup-id"
+              placeholder="np. res-101 lub brak-id"
+              aria-label="ID rezerwacji"
+            />
+            <button type="submit" class="btn btn-secondary">Znajdź po ID</button>
+          </form>
+        </div>
+
+        <div id="lookup-result" class="lookup-result hidden" aria-live="polite"></div>
+
+        <div class="table-wrap">
+          <table class="reservations-table">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Sala</th>
+                <th>Data</th>
+                <th>Godziny</th>
+                <th>Czas</th>
+                <th>Rezerwujący</th>
+                <th>Osoby</th>
+                <th>Notatka</th>
+                <th>Akcja</th>
+              </tr>
+            </thead>
+            <tbody id="reservations-tbody"></tbody>
+          </table>
+        </div>
+        <p id="reservations-empty" class="empty-state hidden">Brak rezerwacji do wyświetlenia.</p>
+      </section>
+    </main>
+
+    <footer class="app-footer">
+      <div class="container">
+        System Rezerwacji Sal Konferencyjnych · Architektura Functional Core, Imperative Shell
+      </div>
+    </footer>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
