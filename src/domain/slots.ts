@@ -1,4 +1,4 @@
-import { findFirst, normalizeWhitespace, padTwo } from '../fp/utils.js';
+import { compose, findFirst, normalizeWhitespace, padTwo, pipe } from '../fp/utils.js';
 import {
   type Reservation,
   type ReservationDTO,
@@ -15,7 +15,9 @@ export const WORK_HOURS: readonly number[] = Array.from(
   (_, index) => WORK_START_HOUR + index
 );
 
-export const formatHour = (hour: number): string => `${padTwo(hour)}:00`;
+const appendMinutes = (hh: string): string => `${hh}:00`;
+
+export const formatHour = compose(appendMinutes, padTwo);
 
 export const formatTimeRange = (startHour: number, endHour: number): string =>
   `${formatHour(startHour)} - ${formatHour(endHour)}`;
@@ -108,11 +110,14 @@ export const mapReservationsToDTO = (
   rooms: readonly Room[],
   reservations: readonly Reservation[]
 ): readonly ReservationDTO[] =>
-  reservations
-    .toSorted(
-      (a, b) =>
-        a.date.localeCompare(b.date) ||
-        a.startHour - b.startHour ||
-        a.roomId.localeCompare(b.roomId)
-    )
-    .map((reservation) => toReservationDTO(rooms, reservation));
+  pipe(
+    reservations,
+    (list) =>
+      list.toSorted(
+        (a, b) =>
+          a.date.localeCompare(b.date) ||
+          a.startHour - b.startHour ||
+          a.roomId.localeCompare(b.roomId)
+      ),
+    (sorted) => sorted.map((reservation) => toReservationDTO(rooms, reservation))
+  );

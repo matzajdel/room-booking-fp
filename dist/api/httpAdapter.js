@@ -1,5 +1,5 @@
 import { fromNullable } from '../fp/maybe.js';
-import { parseUnknownString } from '../fp/utils.js';
+import { parseUnknownString, pipe, trimToMaybe } from '../fp/utils.js';
 export const sendEither = (res, either, successStatus = 200) => either.fold((error) => res.status(error.httpStatus).json({
     fpType: 'Left',
     ok: false,
@@ -34,7 +34,4 @@ export const sendMaybeOk = (res, maybe, emptyMessage) => maybe.fold(() => res.st
     ok: true,
     data,
 }));
-export const readOptionalParam = (raw) => fromNullable(raw)
-    .flatMap(parseUnknownString)
-    .map((value) => value.trim())
-    .filter((value) => value.length > 0);
+export const readOptionalParam = (raw) => pipe(fromNullable(raw), (maybe) => maybe.flatMap(parseUnknownString), (maybe) => maybe.flatMap(trimToMaybe));

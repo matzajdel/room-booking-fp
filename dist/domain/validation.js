@@ -16,7 +16,7 @@ export const validateNotPastDate = (date, now) => {
     const today = formatDateISO(now);
     return date >= today
         ? right(date)
-        : left(pastDateError(`Nie można utworzyć rezerwacji w przeszłości (${date}). Najwcześniejsza możliwa data to ${today}.`));
+        : left(pastDateError(`Nie można wybrać daty w przeszłości (${date}). Najwcześniejsza możliwa data to ${today}.`));
 };
 export const validateTimeRange = (startHour, endHour) => {
     if (!Number.isInteger(startHour) || !Number.isInteger(endHour)) {
@@ -68,7 +68,9 @@ export const validateCreateReservationInput = (input) => validateNonEmptyText('S
     attendees,
     notes,
 })))))));
-export const validateSuggestionInput = (input) => validateDateFormat(input.date).flatMap((date) => validateTimeRange(input.startHour, input.endHour).flatMap(({ startHour, endHour }) => validateAttendees(input.attendees).flatMap((attendees) => validateOptionalEquipment(input.equipment).map((equipment) => ({
+export const validateSuggestionInput = (input, now) => validateDateFormat(input.date)
+    .flatMap((date) => validateNotPastDate(date, now))
+    .flatMap((date) => validateTimeRange(input.startHour, input.endHour).flatMap(({ startHour, endHour }) => validateAttendees(input.attendees).flatMap((attendees) => validateOptionalEquipment(input.equipment).map((equipment) => ({
     date,
     startHour,
     endHour,

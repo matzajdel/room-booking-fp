@@ -37,8 +37,10 @@ export const trimToMaybe = (raw: string): Maybe<string> => {
   return trimmed.length > 0 ? some(trimmed) : none();
 };
 
-export const normalizeWhitespace = (text: string): string =>
-  text.trim().replace(/\s+/g, ' ');
+const trimText = (text: string): string => text.trim();
+const collapseSpaces = (text: string): string => text.replace(/\s+/g, ' ');
+
+export const normalizeWhitespace = compose(collapseSpaces, trimText);
 
 export const parseStrictInt = (raw: string): Maybe<number> => {
   const trimmed = raw.trim();
@@ -96,7 +98,7 @@ export const isValidDateString = (value: string): boolean => {
   );
 };
 
-export const findFirst = <T>(
+export const findFirst = <T extends NonNullable<unknown>>(
   items: readonly T[],
   predicate: (item: T) => boolean
 ): Maybe<T> =>

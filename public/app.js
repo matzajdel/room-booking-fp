@@ -1,29 +1,201 @@
-const EQUIPMENT_LABELS = {
+// ============================================================================
+// 1. STAŁE I CZYSTE FUNKCJE POMOCNICZE (Functional Core na FE)
+// ============================================================================
+
+const EQUIPMENT_LABELS = Object.freeze({
   projector: '📽️ Projektor',
   whiteboard: '📝 Tablica',
   'video-conf': '🎥 Wideokonf.',
   coffee: '☕ Kawa',
-};
+});
 
-const START_HOURS = [8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
-const END_HOURS = [9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
+const START_HOURS = Object.freeze([8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
+const END_HOURS = Object.freeze([9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
+const MAX_LOG_ENTRIES = 8;
 
-const getLocalTodayISO = () => {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
+const formatHour = (hour) => `${String(hour).padStart(2, '0')}:00`;
+
+const formatDateISO = (date) => {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
 };
 
-const state = {
-  allRooms: [],
-  highlightedRoomId: '',
-  selectedSlotKey: '',
-  logs: [],
+const buildRoomsQueryUrl = ({ minCapacity, equipment }) => {
+  const params = new URLSearchParams();
+  if (minCapacity.trim()) {
+    params.set('minCapacity', minCapacity.trim());
+  }
+  if (equipment) {
+    params.set('equipment', equipment);
+  }
+  const query = params.toString();
+  return query ? `/api/rooms?${query}` : '/api/rooms';
 };
 
-// DOM references
+const createInitialState = (today) => ({
+  allRooms: [],
+  roomSlotEntries: [],
+  reservations: [],
+  highlightedRoomId: '',
+  selectedSlotKey: '',
+  filters: {
+    date: today,
+    minCapacity: '',
+    equipment: '',
+  },
+  inspector: {
+    fpType: 'IDLE',
+    status: null,
+    endpoint: '',
+    title: 'Oczekiwanie na operację',
+    message:
+      'Wykonaj filtrację, sugestię sali, rezerwację lub wyszukiwanie po ID, aby zobaczyć wynik warstwy funkcyjnej.',
+  },
+  logs: [],
+  suggestionCallout: null,
+  lookupView: null,
+});
+
+// Czysta funkcja redukująca: (state, action) => nextState (bez mutacji i efektów ubocznych)
+const appReducer = (state, action) => {
+  switch (action.type) {
+    case 'ROOMS_CATALOG_LOADED':
+      return {
+        ...state,
+        allRooms: action.rooms,
+      };
+
+    case 'ROOM_SLOTS_LOADED':
+      return {
+        ...state,
+        roomSlotEntries: action.entries,
+      };
+
+    case 'RESERVATIONS_LOADED':
+      return {
+        ...state,
+        reservations: action.reservations,
+      };
+
+    case 'FILTERS_UPDATED':
+      return {
+        ...state,
+        filters: {
+          ...state.filters,
+          ...action.filters,
+        },
+      };
+
+    case 'FILTERS_RESET':
+      return {
+        ...state,
+        highlightedRoomId: '',
+        selectedSlotKey: '',
+        filters: {
+          date: action.today,
+          minCapacity: '',
+          equipment: '',
+        },
+      };
+
+    case 'SLOT_SELECTED':
+      return {
+        ...state,
+        highlightedRoomId: action.roomId,
+        selectedSlotKey: action.slotKey,
+      };
+
+    case 'SUGGESTION_RESOLVED':
+      return {
+        ...state,
+        highlightedRoomId: action.highlightedRoomId,
+        suggestionCallout: action.callout,
+        filters: action.filterDate
+          ? { ...state.filters, date: action.filterDate }
+          : state.filters,
+      };
+
+    case 'SUGGESTION_CLEARED':
+      return {
+        ...state,
+        suggestionCallout: null,
+      };
+
+    case 'RESERVATION_CREATED':
+      return {
+        ...state,
+        highlightedRoomId: action.roomId,
+        selectedSlotKey: '',
+        suggestionCallout: null,
+        filters: {
+          ...state.filters,
+          date: action.date,
+        },
+      };
+
+    case 'RESERVATION_CANCELLED':
+      return {
+        ...state,
+        lookupView: null,
+      };
+
+    case 'LOOKUP_RESOLVED':
+      return {
+        ...state,
+        lookupView: action.lookupView,
+      };
+
+    case 'INSPECTOR_RECORDED': {
+      const { fpType, status, endpoint, title, message, time } = action.entry;
+      return {
+        ...state,
+        inspector: { fpType, status, endpoint, title, message },
+        logs: [{ fpType, status, endpoint, message, time }, ...state.logs].slice(
+          0,
+          MAX_LOG_ENTRIES
+        ),
+      };
+    }
+
+    case 'LOGS_CLEARED':
+      return {
+        ...state,
+        logs: [],
+      };
+
+    default:
+      return state;
+  }
+};
+
+// Kontener stanu — jedyne miejsce przechowujące referencję do aktualnego stanu
+const createStore = (reducer, initialState) => {
+  let currentState = initialState;
+  const listeners = new Set();
+
+  return {
+    getState: () => currentState,
+    dispatch: (action) => {
+      const prevState = currentState;
+      const nextState = reducer(prevState, action);
+      if (nextState !== prevState) {
+        currentState = nextState;
+        listeners.forEach((listener) => listener(nextState, prevState));
+      }
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+};
+
+// ============================================================================
+// 2. POWŁOKA IMPERATYWNA — DOM, HTTP (fetch) I ZDARZENIA
+// ============================================================================
+
 const fpBanner = document.getElementById('fp-banner');
 const fpBannerBadge = document.getElementById('fp-banner-badge');
 const fpBannerTitle = document.getElementById('fp-banner-title');
@@ -57,24 +229,40 @@ const lookupResult = document.getElementById('lookup-result');
 const reservationsTbody = document.getElementById('reservations-tbody');
 const reservationsEmpty = document.getElementById('reservations-empty');
 
-const formatHour = (hour) => `${String(hour).padStart(2, '0')}:00`;
+const store = createStore(appReducer, createInitialState(formatDateISO(new Date())));
 
-const updateInspector = ({ fpType, status, endpoint, title, message }) => {
-  const variant = String(fpType).toLowerCase();
-  fpBanner.className = `fp-banner fp-${variant}`;
-  fpBannerBadge.textContent = fpType;
-  fpBannerTitle.textContent = title;
-  fpBannerMessage.textContent = message;
-  fpBannerMeta.textContent = `HTTP ${status} · ${endpoint}`;
-
+const recordInspector = ({ fpType, status, endpoint, title, message }) => {
   const time = new Date().toLocaleTimeString('pl-PL', { hour12: false });
-  state.logs = [{ fpType, status, endpoint, message, time }, ...state.logs].slice(0, 8);
-  renderLog();
+  store.dispatch({
+    type: 'INSPECTOR_RECORDED',
+    entry: { fpType, status, endpoint, title, message, time },
+  });
 };
 
-const renderLog = () => {
+const apiRequest = async (url, options = {}) => {
+  const response = await fetch(url, {
+    headers: { 'Content-Type': 'application/json', ...(options.headers ?? {}) },
+    ...options,
+  });
+  const payload = await response.json();
+  return { status: response.status, payload };
+};
+
+// --- Renderery DOM (reagują wyłącznie na zmiany w store) ---
+
+const renderInspectorBanner = (inspector) => {
+  const variant = String(inspector.fpType).toLowerCase();
+  fpBanner.className = `fp-banner fp-${variant}`;
+  fpBannerBadge.textContent = inspector.fpType === 'IDLE' ? 'READY' : inspector.fpType;
+  fpBannerTitle.textContent = inspector.title;
+  fpBannerMessage.textContent = inspector.message;
+  fpBannerMeta.textContent =
+    inspector.status !== null ? `HTTP ${inspector.status} · ${inspector.endpoint}` : '—';
+};
+
+const renderLog = (logs) => {
   fpLogList.textContent = '';
-  state.logs.forEach((entry) => {
+  logs.forEach((entry) => {
     const li = document.createElement('li');
     li.className = 'fp-log-item';
 
@@ -99,35 +287,7 @@ const renderLog = () => {
   });
 };
 
-const apiRequest = async (url, options = {}) => {
-  const response = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(options.headers ?? {}) },
-    ...options,
-  });
-  const payload = await response.json();
-  return { status: response.status, payload };
-};
-
-const populateHourSelects = () => {
-  START_HOURS.forEach((hour) => {
-    const opt = document.createElement('option');
-    opt.value = String(hour);
-    opt.textContent = formatHour(hour);
-    bookingStart.appendChild(opt);
-  });
-
-  END_HOURS.forEach((hour) => {
-    const opt = document.createElement('option');
-    opt.value = String(hour);
-    opt.textContent = formatHour(hour);
-    bookingEnd.appendChild(opt);
-  });
-
-  bookingStart.value = '10';
-  bookingEnd.value = '12';
-};
-
-const populateRoomSelect = (rooms) => {
+const renderRoomSelect = (rooms) => {
   const prevValue = bookingRoom.value;
   bookingRoom.textContent = '';
   rooms.forEach((room) => {
@@ -141,7 +301,19 @@ const populateRoomSelect = (rooms) => {
   }
 };
 
-const renderRoomsAndSlots = (roomSlotEntries) => {
+const syncFilterInputs = (filters) => {
+  if (filterDate.value !== filters.date) {
+    filterDate.value = filters.date;
+  }
+  if (filterMinCapacity.value !== filters.minCapacity) {
+    filterMinCapacity.value = filters.minCapacity;
+  }
+  if (filterEquipment.value !== filters.equipment) {
+    filterEquipment.value = filters.equipment;
+  }
+};
+
+const renderRoomsAndSlots = ({ roomSlotEntries, highlightedRoomId, selectedSlotKey }) => {
   roomsContainer.textContent = '';
 
   if (roomSlotEntries.length === 0) {
@@ -155,7 +327,7 @@ const renderRoomsAndSlots = (roomSlotEntries) => {
   roomSlotEntries.forEach(({ room, date, slots }) => {
     const card = document.createElement('article');
     card.className = 'room-card';
-    if (state.highlightedRoomId === room.id) {
+    if (highlightedRoomId === room.id) {
       card.classList.add('is-highlighted');
     }
 
@@ -191,7 +363,7 @@ const renderRoomsAndSlots = (roomSlotEntries) => {
       btn.type = 'button';
       btn.className = `slot-btn ${slot.status}`;
       const slotKey = `${room.id}|${date}|${slot.startHour}`;
-      if (state.selectedSlotKey === slotKey) {
+      if (selectedSlotKey === slotKey) {
         btn.classList.add('selected');
       }
 
@@ -214,9 +386,7 @@ const renderRoomsAndSlots = (roomSlotEntries) => {
           bookingDate.value = date;
           bookingStart.value = String(slot.startHour);
           bookingEnd.value = String(Math.min(slot.startHour + 1, 18));
-          state.highlightedRoomId = room.id;
-          state.selectedSlotKey = slotKey;
-          renderRoomsAndSlots(roomSlotEntries);
+          store.dispatch({ type: 'SLOT_SELECTED', roomId: room.id, slotKey });
           bookingGuest.focus();
         });
       }
@@ -227,63 +397,6 @@ const renderRoomsAndSlots = (roomSlotEntries) => {
     card.append(top, slotsGrid);
     roomsContainer.appendChild(card);
   });
-};
-
-const loadAllRoomsForSelect = async () => {
-  const { payload } = await apiRequest('/api/rooms');
-  if (payload.ok && Array.isArray(payload.data)) {
-    state.allRooms = payload.data;
-    populateRoomSelect(payload.data);
-  }
-};
-
-const loadFilteredRoomsAndSlots = async (logToInspector = false) => {
-  const params = new URLSearchParams();
-  if (filterMinCapacity.value.trim()) {
-    params.set('minCapacity', filterMinCapacity.value.trim());
-  }
-  if (filterEquipment.value) {
-    params.set('equipment', filterEquipment.value);
-  }
-  const query = params.toString();
-  const roomsUrl = query ? `/api/rooms?${query}` : '/api/rooms';
-
-  const { status, payload } = await apiRequest(roomsUrl);
-  if (!payload.ok) {
-    updateInspector({
-      fpType: payload.fpType,
-      status,
-      endpoint: `GET ${roomsUrl}`,
-      title: `Błąd walidacji (${payload.error.code})`,
-      message: payload.error.message,
-    });
-    return;
-  }
-
-  const rooms = payload.data;
-  const date = filterDate.value || getLocalTodayISO();
-  const slotResponses = await Promise.all(
-    rooms.map((room) => apiRequest(`/api/rooms/${encodeURIComponent(room.id)}/slots?date=${encodeURIComponent(date)}`))
-  );
-
-  const entries = slotResponses
-    .filter((res) => res.payload.ok)
-    .map((res) => res.payload.data);
-
-  renderRoomsAndSlots(entries);
-
-  if (logToInspector) {
-    updateInspector({
-      fpType: payload.fpType,
-      status,
-      endpoint: `GET ${roomsUrl}`,
-      title: `Załadowano ${rooms.length} sal(e) na dzień ${date}`,
-      message:
-        rooms.length > 0
-          ? `Sloty 08:00–18:00 wygenerowane przez map().`
-          : 'Żadna sala nie pasuje do wybranych filtrów.',
-    });
-  }
 };
 
 const renderReservations = (reservations) => {
@@ -344,10 +457,135 @@ const renderReservations = (reservations) => {
   });
 };
 
+const renderSuggestionCallout = (callout) => {
+  if (!callout) {
+    suggestionResult.classList.add('hidden');
+    return;
+  }
+  suggestionResult.className = `inline-callout callout-${callout.variant}`;
+  suggestionResult.textContent = callout.text;
+  suggestionResult.classList.remove('hidden');
+};
+
+const renderLookupResult = (lookupView) => {
+  if (!lookupView) {
+    lookupResult.classList.add('hidden');
+    return;
+  }
+  lookupResult.className = `lookup-result lookup-${lookupView.variant}`;
+  lookupResult.textContent = lookupView.text;
+  lookupResult.classList.remove('hidden');
+};
+
+const renderChanges = (next, prev) => {
+  if (next.allRooms !== prev.allRooms) {
+    renderRoomSelect(next.allRooms);
+  }
+  if (next.filters !== prev.filters) {
+    syncFilterInputs(next.filters);
+  }
+  if (
+    next.roomSlotEntries !== prev.roomSlotEntries ||
+    next.highlightedRoomId !== prev.highlightedRoomId ||
+    next.selectedSlotKey !== prev.selectedSlotKey
+  ) {
+    renderRoomsAndSlots(next);
+  }
+  if (next.reservations !== prev.reservations) {
+    renderReservations(next.reservations);
+  }
+  if (next.inspector !== prev.inspector) {
+    renderInspectorBanner(next.inspector);
+  }
+  if (next.logs !== prev.logs) {
+    renderLog(next.logs);
+  }
+  if (next.suggestionCallout !== prev.suggestionCallout) {
+    renderSuggestionCallout(next.suggestionCallout);
+  }
+  if (next.lookupView !== prev.lookupView) {
+    renderLookupResult(next.lookupView);
+  }
+};
+
+store.subscribe(renderChanges);
+
+// --- Operacje HTTP ---
+
+const populateHourSelects = () => {
+  START_HOURS.forEach((hour) => {
+    const opt = document.createElement('option');
+    opt.value = String(hour);
+    opt.textContent = formatHour(hour);
+    bookingStart.appendChild(opt);
+  });
+
+  END_HOURS.forEach((hour) => {
+    const opt = document.createElement('option');
+    opt.value = String(hour);
+    opt.textContent = formatHour(hour);
+    bookingEnd.appendChild(opt);
+  });
+
+  bookingStart.value = '10';
+  bookingEnd.value = '12';
+};
+
+const loadAllRoomsForSelect = async () => {
+  const { payload } = await apiRequest('/api/rooms');
+  if (payload.ok && Array.isArray(payload.data)) {
+    store.dispatch({ type: 'ROOMS_CATALOG_LOADED', rooms: payload.data });
+  }
+};
+
+const loadFilteredRoomsAndSlots = async (logToInspector = false) => {
+  const { filters } = store.getState();
+  const roomsUrl = buildRoomsQueryUrl(filters);
+
+  const { status, payload } = await apiRequest(roomsUrl);
+  if (!payload.ok) {
+    recordInspector({
+      fpType: payload.fpType,
+      status,
+      endpoint: `GET ${roomsUrl}`,
+      title: `Błąd walidacji (${payload.error.code})`,
+      message: payload.error.message,
+    });
+    return;
+  }
+
+  const rooms = payload.data;
+  const date = filters.date || formatDateISO(new Date());
+  const slotResponses = await Promise.all(
+    rooms.map((room) =>
+      apiRequest(`/api/rooms/${encodeURIComponent(room.id)}/slots?date=${encodeURIComponent(date)}`)
+    )
+  );
+
+  const entries = slotResponses
+    .filter((res) => res.payload.ok)
+    .map((res) => res.payload.data);
+
+  store.dispatch({ type: 'ROOM_SLOTS_LOADED', entries });
+
+  if (logToInspector) {
+    recordInspector({
+      fpType: payload.fpType,
+      status,
+      endpoint: `GET ${roomsUrl}`,
+      title: `Załadowano ${rooms.length} sal(e) na dzień ${date}`,
+      message:
+        rooms.length > 0
+          ? 'Sloty 08:00–18:00 wygenerowane przez map().'
+          : 'Żadna sala nie pasuje do wybranych filtrów.',
+    });
+  }
+};
+
 const loadReservations = async () => {
   const { payload } = await apiRequest('/api/reservations');
   if (payload.ok) {
-    renderReservations(payload.data);
+    store.dispatch({ type: 'RESERVATIONS_LOADED', reservations: payload.data });
   }
 };
 
@@ -358,17 +596,17 @@ const handleCancelReservation = async (id) => {
   });
 
   if (payload.ok) {
-    updateInspector({
+    store.dispatch({ type: 'RESERVATION_CANCELLED' });
+    recordInspector({
       fpType: payload.fpType,
       status,
       endpoint,
       title: `Anulowano rezerwację ${payload.data.id}`,
       message: `${payload.data.roomName}, ${payload.data.date} (${payload.data.timeRange}) — stan zaktualizowany niemutowalnie.`,
     });
-    lookupResult.classList.add('hidden');
     await Promise.all([loadReservations(), loadFilteredRoomsAndSlots(false)]);
   } else {
-    updateInspector({
+    recordInspector({
       fpType: payload.fpType,
       status,
       endpoint,
@@ -381,9 +619,13 @@ const handleCancelReservation = async (id) => {
 const runLookup = async (rawId) => {
   const id = rawId.trim();
   if (!id) {
-    lookupResult.className = 'lookup-result lookup-none';
-    lookupResult.textContent = 'Podaj identyfikator rezerwacji (np. res-101).';
-    lookupResult.classList.remove('hidden');
+    store.dispatch({
+      type: 'LOOKUP_RESOLVED',
+      lookupView: {
+        variant: 'none',
+        text: 'Podaj identyfikator rezerwacji (np. res-101).',
+      },
+    });
     return;
   }
 
@@ -392,9 +634,14 @@ const runLookup = async (rawId) => {
 
   if (payload.fpType === 'Some') {
     const r = payload.data;
-    lookupResult.className = 'lookup-result lookup-some';
-    lookupResult.textContent = `Some(${r.id}): ${r.roomName} · ${r.date} ${r.timeRange} (${r.durationHours} h) · ${r.guestName}, ${r.attendees} os.${r.notes ? ` · Notatka: ${r.notes}` : ''}`;
-    updateInspector({
+    store.dispatch({
+      type: 'LOOKUP_RESOLVED',
+      lookupView: {
+        variant: 'some',
+        text: `Some(${r.id}): ${r.roomName} · ${r.date} ${r.timeRange} (${r.durationHours} h) · ${r.guestName}, ${r.attendees} os.${r.notes ? ` · Notatka: ${r.notes}` : ''}`,
+      },
+    });
+    recordInspector({
       fpType: 'Some',
       status,
       endpoint,
@@ -402,9 +649,14 @@ const runLookup = async (rawId) => {
       message: `${r.roomName}, ${r.date} ${r.timeRange} (${r.guestName}).`,
     });
   } else {
-    lookupResult.className = 'lookup-result lookup-none';
-    lookupResult.textContent = `None: ${payload.error?.message ?? 'Brak rezerwacji o podanym ID.'}`;
-    updateInspector({
+    store.dispatch({
+      type: 'LOOKUP_RESOLVED',
+      lookupView: {
+        variant: 'none',
+        text: `None: ${payload.error?.message ?? 'Brak rezerwacji o podanym ID.'}`,
+      },
+    });
+    recordInspector({
       fpType: 'None',
       status,
       endpoint,
@@ -412,30 +664,27 @@ const runLookup = async (rawId) => {
       message: payload.error?.message ?? `Nie znaleziono rezerwacji "${id}".`,
     });
   }
-  lookupResult.classList.remove('hidden');
 };
 
-const showSuggestionCallout = (variant, text) => {
-  suggestionResult.className = `inline-callout callout-${variant}`;
-  suggestionResult.textContent = text;
-  suggestionResult.classList.remove('hidden');
-};
+// --- Zdarzenia UI ---
 
-// Event listeners
 filterForm.addEventListener('submit', async (event) => {
   event.preventDefault();
-  if (filterDate.value) {
-    bookingDate.value = filterDate.value;
-  }
+  const nextDate = filterDate.value || formatDateISO(new Date());
+  bookingDate.value = nextDate;
+  store.dispatch({
+    type: 'FILTERS_UPDATED',
+    filters: {
+      date: nextDate,
+      minCapacity: filterMinCapacity.value,
+      equipment: filterEquipment.value,
+    },
+  });
   await loadFilteredRoomsAndSlots(true);
 });
 
 resetFiltersBtn.addEventListener('click', async () => {
-  filterDate.value = getLocalTodayISO();
-  filterMinCapacity.value = '';
-  filterEquipment.value = '';
-  state.highlightedRoomId = '';
-  state.selectedSlotKey = '';
+  store.dispatch({ type: 'FILTERS_RESET', today: formatDateISO(new Date()) });
   await loadFilteredRoomsAndSlots(true);
 });
 
@@ -457,13 +706,16 @@ suggestBtn.addEventListener('click', async () => {
   if (payload.fpType === 'Some') {
     const room = payload.data;
     bookingRoom.value = room.id;
-    state.highlightedRoomId = room.id;
-    filterDate.value = body.date;
-    showSuggestionCallout(
-      'some',
-      `Some: Najlepiej dopasowana sala to ${room.name} (pojemność ${room.capacity} os., piętro ${room.floor}). Została automatycznie wybrana.`
-    );
-    updateInspector({
+    store.dispatch({
+      type: 'SUGGESTION_RESOLVED',
+      highlightedRoomId: room.id,
+      filterDate: body.date,
+      callout: {
+        variant: 'some',
+        text: `Some: Najlepiej dopasowana sala to ${room.name} (pojemność ${room.capacity} os., piętro ${room.floor}). Została automatycznie wybrana.`,
+      },
+    });
+    recordInspector({
       fpType: 'Some',
       status,
       endpoint,
@@ -472,9 +724,15 @@ suggestBtn.addEventListener('click', async () => {
     });
     await loadFilteredRoomsAndSlots(false);
   } else if (payload.fpType === 'None') {
-    state.highlightedRoomId = '';
-    showSuggestionCallout('none', `None: ${payload.message}`);
-    updateInspector({
+    store.dispatch({
+      type: 'SUGGESTION_RESOLVED',
+      highlightedRoomId: '',
+      callout: {
+        variant: 'none',
+        text: `None: ${payload.message}`,
+      },
+    });
+    recordInspector({
       fpType: 'None',
       status,
       endpoint,
@@ -482,8 +740,15 @@ suggestBtn.addEventListener('click', async () => {
       message: payload.message,
     });
   } else {
-    showSuggestionCallout('left', `Left (${payload.error.code}): ${payload.error.message}`);
-    updateInspector({
+    store.dispatch({
+      type: 'SUGGESTION_RESOLVED',
+      highlightedRoomId: store.getState().highlightedRoomId,
+      callout: {
+        variant: 'left',
+        text: `Left (${payload.error.code}): ${payload.error.message}`,
+      },
+    });
+    recordInspector({
       fpType: 'Left',
       status,
       endpoint,
@@ -495,7 +760,7 @@ suggestBtn.addEventListener('click', async () => {
 
 bookingForm.addEventListener('submit', async (event) => {
   event.preventDefault();
-  suggestionResult.classList.add('hidden');
+  store.dispatch({ type: 'SUGGESTION_CLEARED' });
 
   const body = {
     roomId: bookingRoom.value,
@@ -515,12 +780,14 @@ bookingForm.addEventListener('submit', async (event) => {
 
   if (payload.fpType === 'Right') {
     const r = payload.data;
-    state.highlightedRoomId = r.roomId;
-    state.selectedSlotKey = '';
-    filterDate.value = r.date;
     bookingGuest.value = '';
     bookingNotes.value = '';
-    updateInspector({
+    store.dispatch({
+      type: 'RESERVATION_CREATED',
+      roomId: r.roomId,
+      date: r.date,
+    });
+    recordInspector({
       fpType: 'Right',
       status,
       endpoint,
@@ -529,7 +796,7 @@ bookingForm.addEventListener('submit', async (event) => {
     });
     await Promise.all([loadReservations(), loadFilteredRoomsAndSlots(false)]);
   } else {
-    updateInspector({
+    recordInspector({
       fpType: 'Left',
       status,
       endpoint,
@@ -545,15 +812,14 @@ lookupForm.addEventListener('submit', async (event) => {
 });
 
 clearLogBtn.addEventListener('click', () => {
-  state.logs = [];
-  renderLog();
+  store.dispatch({ type: 'LOGS_CLEARED' });
 });
 
-// Initialize app
+// Inicjalizacja aplikacji
 const init = async () => {
-  const today = getLocalTodayISO();
-  filterDate.value = today;
-  bookingDate.value = today;
+  const { filters } = store.getState();
+  syncFilterInputs(filters);
+  bookingDate.value = filters.date;
   populateHourSelects();
   await loadAllRoomsForSelect();
   await Promise.all([loadReservations(), loadFilteredRoomsAndSlots(true)]);

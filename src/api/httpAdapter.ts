@@ -2,7 +2,7 @@ import { type Response } from 'express';
 import { type DomainError } from '../domain/types.js';
 import { type Either } from '../fp/either.js';
 import { fromNullable, type Maybe } from '../fp/maybe.js';
-import { parseUnknownString } from '../fp/utils.js';
+import { parseUnknownString, pipe, trimToMaybe } from '../fp/utils.js';
 
 export const sendEither = <T>(
   res: Response,
@@ -72,7 +72,8 @@ export const sendMaybeOk = <T>(
   );
 
 export const readOptionalParam = (raw: unknown): Maybe<string> =>
-  fromNullable(raw)
-    .flatMap(parseUnknownString)
-    .map((value) => value.trim())
-    .filter((value) => value.length > 0);
+  pipe(
+    fromNullable(raw),
+    (maybe) => maybe.flatMap(parseUnknownString),
+    (maybe) => maybe.flatMap(trimToMaybe)
+  );

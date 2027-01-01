@@ -16,7 +16,8 @@ Pozostałe skrypty z `package.json`:
 
 - `npm start` — jednorazowe uruchomienie (`tsx src/server.ts`),
 - `npm run typecheck` — sprawdzenie typów bez generowania plików (`tsc --noEmit`),
-- `npm run build` — kompilacja TypeScript do `dist/`.
+- `npm run build` — kompilacja TypeScript do `dist/`,
+- `npm test` — testy jednostkowe (`tsx --test tests/*.test.ts`).
 
 ## 1. Zakres i założenia projektu
 
@@ -29,6 +30,7 @@ Zastosowane technologie:
 
 - Node.js 22 (ESM), TypeScript 5.8,
 - Express 5.1 oraz `tsx` do uruchamiania plików `.ts` bez ręcznej kompilacji,
+- wbudowany `node:test` i `node:assert/strict` do testów jednostkowych,
 - frontend w HTML5, CSS3 i Vanilla JS (ES Modules), serwowany przez `express.static`.
 
 ## 2. Struktura katalogów
@@ -60,10 +62,13 @@ room-booking-fp/
 │   │   ├── httpAdapter.ts         # zamiana Either/Maybe na JSON przez fold()
 │   │   └── routes.ts              # endpointy Express
 │   └── server.ts                  # konfiguracja aplikacji Express i obsługa plików statycznych
-└── public/
-    ├── index.html
-    ├── styles.css
-    └── app.js
+├── public/
+│   ├── index.html
+│   ├── styles.css
+│   └── app.js
+└── tests/
+    ├── fp.test.ts                 # testy praw funktorów/monad i ochrony przed null
+    └── domain.test.ts             # testy reguł domenowych, kolizji, sugestii i slotów
 ```
 
 ## 3. Reguły funkcyjne i sposób ich realizacji
@@ -87,8 +92,8 @@ Sprawdzenie statyczne potwierdziło, że w `src/fp/*.ts` i `src/domain/*.ts` nie
 export interface Maybe<T> {
   readonly isSome: boolean;
   readonly isNone: boolean;
-  map<U>(fn: (value: T) => U): Maybe<U>;
-  flatMap<U>(fn: (value: T) => Maybe<U>): Maybe<U>;
+  map<U extends NonNullable<unknown>>(fn: (value: T) => U): Maybe<U>;
+  flatMap<U extends NonNullable<unknown>>(fn: (value: T) => Maybe<U>): Maybe<U>;
   filter(predicate: (value: T) => boolean): Maybe<T>;
   getOrElse(defaultValue: T): T;
   fold<U>(onNone: () => U, onSome: (value: T) => U): U;
@@ -99,17 +104,17 @@ export interface Maybe<T> {
 Dla `None` istnieje jedna współdzielona instancja `NONE_INSTANCE`, żeby nie alokować niepotrzebnie nowych obiektów. Poniżej fragment pokazujący, jak `Some` i `None` różnią się zachowaniem przy `map`, `filter` i `toEither`:
 
 ```ts
-class Some<T> implements Maybe<T> {
+class Some<T extends NonNullable<unknown>> implements Maybe<T> {
   readonly isSome = true;
   readonly isNone = false;
 
   constructor(private readonly value: T) {}
 
-  map<U>(fn: (value: T) => U): Maybe<U> {
+  map<U extends NonNullable<unknown>>(fn: (value: T) => U): Maybe<U> {
     return some(fn(this.value));
   }
 
-  flatMap<U>(fn: (value: T) => Maybe<U>): Maybe<U> {
+  flatMap<U extends NonNullable<unknown>>(fn: (value: T) => Maybe<U>): Maybe<U> {
     return fn(this.value);
   }
 
@@ -134,11 +139,11 @@ class None<T> implements Maybe<T> {
   readonly isSome = false;
   readonly isNone = true;
 
-  map<U>(_fn: (value: T) => U): Maybe<U> {
+  map<U extends NonNullable<unknown>>(_fn: (value: T) => U): Maybe<U> {
     return none<U>();
   }
 
-  flatMap<U>(_fn: (value: T) => Maybe<U>): Maybe<U> {
+  flatMap<U extends NonNullable<unknown>>(_fn: (value: T) => Maybe<U>): Maybe<U> {
     return none<U>();
   }
 
@@ -161,13 +166,16 @@ class None<T> implements Maybe<T> {
 
 const NONE_INSTANCE = new None<never>();
 
-export const some = <T>(value: T): Maybe<T> => new Some<T>(value);
+export const some = <T extends NonNullable<unknown>>(value: T): Maybe<T> =>
+  value === null || value === undefined ? none<T>() : new Some<T>(value);
 export const none = <T = never>(): Maybe<T> => NONE_INSTANCE;
-export const fromNullable = <T>(value: T | null | undefined): Maybe<T> =>
-  value === null || value === undefined ? none<T>() : some(value);
+export const fromNullable = <T>(
+  value: T | null | undefined,
+): Maybe<NonNullable<T>> =>
+  value === null || value === undefined ? none<NonNullable<T>>() : some(value);
 ```
 
-W praktyce `Some` przekazuje wartość dalej przez przekazaną funkcję, a `None` ignoruje `map`/`flatMap`/`filter` i dopiero w `getOrElse`, `fold` albo `toEither` wymusza jawne określenie, co zrobić z brakiem wartości. Dzięki temu nie ma tu ryzyka `Cannot read properties of undefined`.
+W praktyce `Some` przekazuje wartość dalej przez przekazaną funkcję, a `None` ignoruje `map`/`flatMap`/`filter` i dopiero w `getOrElse`, `fold` albo `toEither` wymusza jawne określenie, co zrobić z brakiem wartości. Ograniczenie `T extends NonNullable<unknown>` razem ze sprawdzeniem w czasie wykonania w `some(...)` uniemożliwia utworzenie `Some(null)` albo `Some(undefined)`. Dzięki temu nie ma tu ryzyka `Cannot read properties of undefined`.
 
 ### 4.2. `Either<L, R>` (`src/fp/either.ts`)
 
@@ -270,12 +278,19 @@ export const isValidDateString = (value: string): boolean => {
 };
 ```
 
-W `utils.ts` użyty jest jeszcze `parsePositiveInt`, który składa istniejącą funkcję z `filter`:
+W `utils.ts` użyty jest jeszcze `parsePositiveInt`, który składa istniejącą funkcję z `filter`, a `compose` buduje m.in. `normalizeWhitespace` (oraz `formatHour` w `src/domain/slots.ts`):
 
 ```ts
+const trimText = (text: string): string => text.trim();
+const collapseSpaces = (text: string): string => text.replace(/\s+/g, " ");
+
+export const normalizeWhitespace = compose(collapseSpaces, trimText);
+
 export const parsePositiveInt = (raw: string): Maybe<number> =>
   parseStrictInt(raw).filter((value) => value >= 1);
 ```
+
+Z kolei `pipe` spina wieloetapowe transformacje od lewej do prawej — jest wykorzystane w `suggestBestRoom` (`src/domain/reservationService.ts`), `mapReservationsToDTO` (`src/domain/slots.ts`) oraz `readOptionalParam` (`src/api/httpAdapter.ts`).
 
 ## 5. Warstwa domenowa (`src/domain/`)
 
@@ -293,7 +308,7 @@ Błędy domenowe są unią dyskryminowaną `DomainError`, gdzie każdy wariant n
 | ----------------------- | ----------: | ---------------------------------------------------------------------------------------------------- |
 | `VALIDATION_ERROR`      |         400 | puste pole wymagane, zły format/wartość daty, liczba osób < 1, nieznany sprzęt, notatka > 200 znaków |
 | `INVALID_TIME_RANGE`    |         400 | godziny spoza 08:00–18:00, niecałkowite albo `endHour <= startHour`                                  |
-| `PAST_DATE`             |         400 | próba rezerwacji daty wcześniejszej niż `now`                                                        |
+| `PAST_DATE`             |         400 | próba rezerwacji lub wyszukania sugestii sali dla daty wcześniejszej niż `now`                       |
 | `ROOM_NOT_FOUND`        |         404 | brak sali o podanym `roomId`                                                                         |
 | `RESERVATION_NOT_FOUND` |         404 | brak rezerwacji o podanym `reservationId`                                                            |
 | `CAPACITY_EXCEEDED`     |         400 | liczba uczestników większa niż pojemność sali                                                        |
@@ -455,33 +470,37 @@ export const suggestBestRoom = (
   rooms: readonly Room[],
   reservations: readonly Reservation[],
   criteria: RoomSuggestionCriteria,
-): Maybe<Room> => {
-  const candidates = rooms
-    .filter((room) => room.capacity >= criteria.attendees)
-    .filter((room) =>
-      criteria.equipment.fold(
-        () => true,
-        (eq) => room.equipment.includes(eq),
+): Maybe<Room> =>
+  pipe(
+    rooms,
+    (list) => list.filter((room) => room.capacity >= criteria.attendees),
+    (list) =>
+      list.filter((room) =>
+        criteria.equipment.fold(
+          () => true,
+          (eq) => room.equipment.includes(eq),
+        ),
       ),
-    )
-    .filter((room) =>
-      isRoomAvailable(
-        room.id,
-        criteria.date,
-        criteria.startHour,
-        criteria.endHour,
-        reservations,
+    (list) =>
+      list.filter((room) =>
+        isRoomAvailable(
+          room.id,
+          criteria.date,
+          criteria.startHour,
+          criteria.endHour,
+          reservations,
+        ),
       ),
-    )
-    .toSorted(
-      (a, b) => a.capacity - b.capacity || a.name.localeCompare(b.name),
-    );
-
-  return candidates.reduce<Maybe<Room>>(
-    (best, room) => (best.isSome ? best : some(room)),
-    none(),
+    (list) =>
+      list.toSorted(
+        (a, b) => a.capacity - b.capacity || a.name.localeCompare(b.name),
+      ),
+    (sorted) =>
+      sorted.reduce<Maybe<Room>>(
+        (best, room) => (best.isSome ? best : some(room)),
+        none(),
+      ),
   );
-};
 ```
 
 `toSorted` (z ES2023) zamiast `sort` — wejściowa lista sal nigdy nie jest modyfikowana w miejscu. Jeśli żaden pokój nie przejdzie filtrów, `reduce` zwraca początkowe `none()`.
@@ -618,36 +637,37 @@ export const sendEither = <T>(
   );
 
 export const readOptionalParam = (raw: unknown): Maybe<string> =>
-  fromNullable(raw)
-    .flatMap(parseUnknownString)
-    .map((value) => value.trim())
-    .filter((value) => value.length > 0);
+  pipe(
+    fromNullable(raw),
+    (maybe) => maybe.flatMap(parseUnknownString),
+    (maybe) => maybe.flatMap(trimToMaybe),
+  );
 ```
 
-A w `src/api/routes.ts` obsługa `POST /api/reservations` sprowadza się do spięcia parsera HTTP z domeną i zapisu nowego stanu tylko na ścieżce `Right`:
+A w `src/api/routes.ts` obsługa `POST /api/reservations` oddziela czyste wyliczenie `Either` od efektu ubocznego — zapis nowego stanu w `store` odbywa się dopiero na brzegu powłoki imperatywnej w `.fold(...)`, a nie wewnątrz `.map(...)`:
 
 ```ts
 router.post("/reservations", (req, res) => {
-  const result = parseCreateBody(req.body)
-    .flatMap((input) =>
-      createReservation(
-        store.getRooms(),
-        store.getReservations(),
-        input,
-        new Date(),
-        store.peekNextId(),
-      ),
-    )
-    .map((created) => {
-      store.commitReservations(created.reservations, true);
-      return created.reservationDTO;
-    });
+  const rooms = store.getRooms();
+  const reservations = store.getReservations();
+  const now = new Date();
+  const nextId = store.peekNextId();
 
-  sendEither(res, result, 201);
+  const result = parseCreateBody(req.body).flatMap((input) =>
+    createReservation(rooms, reservations, input, now, nextId),
+  );
+
+  result.fold(
+    (error) => sendEither(res, left(error)),
+    (created) => {
+      store.commitReservations(created.reservations, true);
+      return sendEither(res, right(created.reservationDTO), 201);
+    },
+  );
 });
 ```
 
-Jeśli `parseCreateBody` albo `createReservation` zwróci `Left`, wywołanie `.map(...)` w ogóle się nie wykona — stan w `store` zostaje nietknięty, licznik ID nie przeskakuje, a `sendEither` odsyła odpowiedni status (`400`, `404` albo `409`).
+Jeśli `parseCreateBody` albo `createReservation` zwróci `Left`, wywoływana jest wyłącznie pierwsza gałąź `fold` — stan w `store` zostaje nietknięty, licznik ID nie przeskakuje, a `sendEither` odsyła odpowiedni status (`400`, `404` albo `409`). Analogicznie działa `DELETE /api/reservations/:id`.
 
 ### 6.3. Zestaw endpointów (`src/api/routes.ts`)
 
@@ -677,6 +697,42 @@ Przykładowa odpowiedź błędu konfliktu terminów (`409`):
 ## 7. Interfejs użytkownika (na podstawie zrzutów ekranu)
 
 Frontend w `public/` jest prostą stroną typu single-page bez przeładowywania. Wszystkie dane wstawiane do DOM przechodzą przez `textContent` (brak sklejania HTML-a z danymi użytkownika).
+
+Zarządzanie stanem po stronie przeglądarki w `public/app.js` również opiera się na podziale **Functional Core / Imperative Shell**:
+
+- stan aplikacji nie jest globalnym mutowalnym obiektem — każda zmiana przechodzi przez czystą funkcję redukującą `appReducer(state, action) => nextState`, zwracającą nową kopię obiektu stanu bez mutowania pól ani tablic,
+- kontener `createStore(appReducer, initialState)` trzyma jedyną referencję do aktualnego stanu i powiadamia subskrybenta `renderChanges(next, prev)`,
+
+```js
+const appReducer = (state, action) => {
+  switch (action.type) {
+    case "SLOT_SELECTED":
+      return {
+        ...state,
+        highlightedRoomId: action.roomId,
+        selectedSlotKey: action.slotKey,
+      };
+
+    case "INSPECTOR_RECORDED": {
+      const { fpType, status, endpoint, title, message, time } = action.entry;
+      return {
+        ...state,
+        inspector: { fpType, status, endpoint, title, message },
+        logs: [
+          { fpType, status, endpoint, message, time },
+          ...state.logs,
+        ].slice(0, MAX_LOG_ENTRIES),
+      };
+    }
+
+    case "LOGS_CLEARED":
+      return { ...state, logs: [] };
+
+    default:
+      return state;
+  }
+};
+```
 
 ### 7.1. Panel FP Inspector
 
@@ -724,3 +780,10 @@ Tabela pokazuje dane już po przejściu przez `mapReservationsToDTO`, czyli z pe
 Na zrzucie oprócz czterech rezerwacji startowych (`res-101` do `res-104`) widać dodaną przez formularz rezerwację `res-105` (`Sala Curry`, `2026-12-28`, `10:00 - 12:00`, `2 h`, `Mateusz Zajdel`, `4`, `Daily`). Kolejność wierszy wynika z sortowania po dacie i godzinie rozpoczęcia (`res-105` stoi przed `res-103`, która jest o 14:00, a na końcu jest `res-104` na kolejny dzień).
 
 Pole `Znajdź po ID` wywołuje `GET /api/reservations/:id` i pozwala szybko zobaczyć różnicę między `Some` a `None`. W ID w tabeli można też kliknąć bezpośrednio, żeby wyszukać dany wpis bez przepisywania go ręcznie. Przycisk `Anuluj` wysyła `DELETE /api/reservations/:id` i odświeża zarówno tabelę, jak i osie czasu.
+
+## 8. Testy jednostkowe (`tests/`)
+
+Ponieważ `src/fp/` i `src/domain/` zawierają czyste funkcje przyjmujące cały stan i datę `now` jako argumenty, testy jednostkowe nie wymagają uruchamiania serwera ani mockowania bazy. Uruchamiane są przez `npm test` (`tsx --test tests/*.test.ts`) z użyciem wbudowanego `node:test` i `node:assert/strict`.
+
+- `tests/fp.test.ts` — weryfikuje prawa funktorów (tożsamość, kompozycja) i monad (lewa/prawa identyczność, łączność) dla `Maybe` oraz `Either`, ochronę `some()` przed `null`/`undefined` (przy zachowaniu wartości falsy: `0`, `""`, `false`), `mapLeft`, `pipe`, `compose`, `normalizeWhitespace`, parsery liczb i walidację daty kalendarzowej.
+- `tests/domain.test.ts` — sprawdza `createReservation` (`Right` bez mutacji listy wejściowej, stykające się przedziały godzin, `TIME_CONFLICT` 409, `CAPACITY_EXCEEDED` 400, `PAST_DATE` 400, `ROOM_NOT_FOUND` 404, `INVALID_TIME_RANGE` 400, `VALIDATION_ERROR` 400), `validateSuggestionInput` (w tym odrzucenie przeszłej daty z `PAST_DATE`), `suggestBestRoom` (`Some` i `None`), `generateSlotsForRoom`, `getRoomSlots`, `mapReservationsToDTO` oraz `cancelReservation`.

@@ -48,6 +48,6 @@ class None {
     }
 }
 const NONE_INSTANCE = new None();
-export const some = (value) => new Some(value);
+export const some = (value) => value === null || value === undefined ? none() : new Some(value);
 export const none = () => NONE_INSTANCE;
 export const fromNullable = (value) => value === null || value === undefined ? none() : some(value);

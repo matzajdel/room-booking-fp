@@ -7,7 +7,9 @@ export const trimToMaybe = (raw) => {
     const trimmed = raw.trim();
     return trimmed.length > 0 ? some(trimmed) : none();
 };
-export const normalizeWhitespace = (text) => text.trim().replace(/\s+/g, ' ');
+const trimText = (text) => text.trim();
+const collapseSpaces = (text) => text.replace(/\s+/g, ' ');
+export const normalizeWhitespace = compose(collapseSpaces, trimText);
 export const parseStrictInt = (raw) => {
     const trimmed = raw.trim();
     if (!/^-?\d+$/.test(trimmed)) {

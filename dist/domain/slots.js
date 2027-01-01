@@ -1,8 +1,9 @@
-import { findFirst, normalizeWhitespace, padTwo } from '../fp/utils.js';
+import { compose, findFirst, normalizeWhitespace, padTwo, pipe } from '../fp/utils.js';
 export const WORK_START_HOUR = 8;
 export const WORK_END_HOUR = 18;
 export const WORK_HOURS = Array.from({ length: WORK_END_HOUR - WORK_START_HOUR }, (_, index) => WORK_START_HOUR + index);
-export const formatHour = (hour) => `${padTwo(hour)}:00`;
+const appendMinutes = (hh) => `${hh}:00`;
+export const formatHour = compose(appendMinutes, padTwo);
 export const formatTimeRange = (startHour, endHour) => `${formatHour(startHour)} - ${formatHour(endHour)}`;
 export const doRangesOverlap = (startA, endA, startB, endB) => startA < endB && startB < endA;
 export const generateSlotsForRoom = (roomId, date, reservations) => {
@@ -55,8 +56,6 @@ export const toReservationDTO = (rooms, reservation) => {
         notes: formattedNotes,
     };
 };
-export const mapReservationsToDTO = (rooms, reservations) => reservations
-    .toSorted((a, b) => a.date.localeCompare(b.date) ||
+export const mapReservationsToDTO = (rooms, reservations) => pipe(reservations, (list) => list.toSorted((a, b) => a.date.localeCompare(b.date) ||
     a.startHour - b.startHour ||
-    a.roomId.localeCompare(b.roomId))
-    .map((reservation) => toReservationDTO(rooms, reservation));
+    a.roomId.localeCompare(b.roomId)), (sorted) => sorted.map((reservation) => toReservationDTO(rooms, reservation)));

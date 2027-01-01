@@ -1,5 +1,5 @@
 import { none, some } from '../fp/maybe.js';
-import { findFirst } from '../fp/utils.js';
+import { findFirst, pipe } from '../fp/utils.js';
 import { doRangesOverlap, generateSlotsForRoom, toReservationDTO, toTimeSlotDTO, } from './slots.js';
 import { reservationNotFoundError, roomNotFoundError, } from './types.js';
 import { validateCreateReservationInput, validateDateFormat, validateNoTimeConflict, validateNotPastDate, validateRoomCapacity, } from './validation.js';
@@ -25,14 +25,7 @@ export const getRoomSlots = (rooms, reservations, roomId, rawDate) => validateDa
 export const isRoomAvailable = (roomId, date, startHour, endHour, reservations) => !reservations.some((reservation) => reservation.roomId === roomId &&
     reservation.date === date &&
     doRangesOverlap(startHour, endHour, reservation.startHour, reservation.endHour));
-export const suggestBestRoom = (rooms, reservations, criteria) => {
-    const candidates = rooms
-        .filter((room) => room.capacity >= criteria.attendees)
-        .filter((room) => criteria.equipment.fold(() => true, (eq) => room.equipment.includes(eq)))
-        .filter((room) => isRoomAvailable(room.id, criteria.date, criteria.startHour, criteria.endHour, reservations))
-        .toSorted((a, b) => a.capacity - b.capacity || a.name.localeCompare(b.name));
-    return candidates.reduce((best, room) => (best.isSome ? best : some(room)), none());
-};
+export const suggestBestRoom = (rooms, reservations, criteria) => pipe(rooms, (list) => list.filter((room) => room.capacity >= criteria.attendees), (list) => list.filter((room) => criteria.equipment.fold(() => true, (eq) => room.equipment.includes(eq))), (list) => list.filter((room) => isRoomAvailable(room.id, criteria.date, criteria.startHour, criteria.endHour, reservations)), (list) => list.toSorted((a, b) => a.capacity - b.capacity || a.name.localeCompare(b.name)), (sorted) => sorted.reduce((best, room) => (best.isSome ? best : some(room)), none()));
 export const createReservation = (rooms, reservations, rawInput, now, newId) => validateCreateReservationInput(rawInput).flatMap((input) => validateNotPastDate(input.date, now).flatMap((validDate) => findRoomById(rooms, input.roomId)
     .toEither(() => roomNotFoundError(input.roomId))
     .flatMap((room) => validateRoomCapacity(room, input.attendees))

@@ -1,6 +1,6 @@
 import { type Either } from '../fp/either.js';
 import { type Maybe, none, some } from '../fp/maybe.js';
-import { findFirst } from '../fp/utils.js';
+import { findFirst, pipe } from '../fp/utils.js';
 import {
   doRangesOverlap,
   generateSlotsForRoom,
@@ -104,25 +104,24 @@ export const suggestBestRoom = (
   rooms: readonly Room[],
   reservations: readonly Reservation[],
   criteria: RoomSuggestionCriteria
-): Maybe<Room> => {
-  const candidates = rooms
-    .filter((room) => room.capacity >= criteria.attendees)
-    .filter((room) =>
-      criteria.equipment.fold(
-        () => true,
-        (eq) => room.equipment.includes(eq)
-      )
-    )
-    .filter((room) =>
-      isRoomAvailable(room.id, criteria.date, criteria.startHour, criteria.endHour, reservations)
-    )
-    .toSorted((a, b) => a.capacity - b.capacity || a.name.localeCompare(b.name));
-
-  return candidates.reduce<Maybe<Room>>(
-    (best, room) => (best.isSome ? best : some(room)),
-    none()
+): Maybe<Room> =>
+  pipe(
+    rooms,
+    (list) => list.filter((room) => room.capacity >= criteria.attendees),
+    (list) =>
+      list.filter((room) =>
+        criteria.equipment.fold(
+          () => true,
+          (eq) => room.equipment.includes(eq)
+        )
+      ),
+    (list) =>
+      list.filter((room) =>
+        isRoomAvailable(room.id, criteria.date, criteria.startHour, criteria.endHour, reservations)
+      ),
+    (list) => list.toSorted((a, b) => a.capacity - b.capacity || a.name.localeCompare(b.name)),
+    (sorted) => sorted.reduce<Maybe<Room>>((best, room) => (best.isSome ? best : some(room)), none())
   );
-};
 
 export const createReservation = (
   rooms: readonly Room[],

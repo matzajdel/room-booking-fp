@@ -113,12 +113,13 @@ export const createApiRouter = (store: BookingStore): Router => {
   const router = Router();
 
   router.get('/rooms', (req, res) => {
+    const rooms = store.getRooms();
     const minCapParam = readOptionalParam(req.query.minCapacity);
     const equipmentParam = readOptionalParam(req.query.equipment);
 
     const result = parseOptionalMinCapacity(minCapParam).flatMap((minCapacity) =>
       validateOptionalEquipment(equipmentParam).map((equipment) =>
-        filterRooms(store.getRooms(), { minCapacity, equipment })
+        filterRooms(rooms, { minCapacity, equipment })
       )
     );
 
@@ -134,47 +135,53 @@ export const createApiRouter = (store: BookingStore): Router => {
   });
 
   router.get('/reservations', (req, res) => {
+    const rooms = store.getRooms();
+    const reservations = store.getReservations();
     const roomId = readOptionalParam(req.query.roomId);
     const dateParam = readOptionalParam(req.query.date);
 
     const result = parseOptionalDate(dateParam).map((date) => {
-      const filtered = filterReservations(store.getReservations(), { roomId, date });
-      return mapReservationsToDTO(store.getRooms(), filtered);
+      const filtered = filterReservations(reservations, { roomId, date });
+      return mapReservationsToDTO(rooms, filtered);
     });
 
     sendEither(res, result);
   });
 
   router.get('/reservations/:id', (req, res) => {
+    const rooms = store.getRooms();
     const reservationId = readOptionalParam(req.params.id).getOrElse('');
     const found = findReservationById(store.getReservations(), reservationId).map((reservation) =>
-      toReservationDTO(store.getRooms(), reservation)
+      toReservationDTO(rooms, reservation)
     );
 
     sendMaybe(res, found, `Nie znaleziono rezerwacji o ID "${reservationId}".`);
   });
 
   router.post('/reservations', (req, res) => {
-    const result = parseCreateBody(req.body)
-      .flatMap((input) =>
-        createReservation(
-          store.getRooms(),
-          store.getReservations(),
-          input,
-          new Date(),
-          store.peekNextId()
-        )
-      )
-      .map((created) => {
-        store.commitReservations(created.reservations, true);
-        return created.reservationDTO;
-      });
+    const rooms = store.getRooms();
+    const reservations = store.getReservations();
+    const now = new Date();
+    const nextId = store.peekNextId();
 
-    sendEither(res, result, 201);
+    const result = parseCreateBody(req.body).flatMap((input) =>
+      createReservation(rooms, reservations, input, now, nextId)
+    );
+
+    result.fold(
+      (error) => sendEither(res, left(error)),
+      (created) => {
+        store.commitReservations(created.reservations, true);
+        return sendEither(res, right(created.reservationDTO), 201);
+      }
+    );
   });
 
   router.post('/reservations/suggest', (req, res) => {
-    const validated = parseSuggestBody(req.body).flatMap(validateSuggestionInput);
+    const now = new Date();
+    const validated = parseSuggestBody(req.body).flatMap((input) =>
+      validateSuggestionInput(input, now)
+    );
 
     validated.fold(
       (error) => sendEither(res, left(error)),
@@ -196,12 +203,15 @@ export const createApiRouter = (store: BookingStore): Router => {
       store.getRooms(),
       store.getReservations(),
       reservationId
-    ).map((removed) => {
-      store.commitReservations(removed.reservations);
-      return removed.cancelledDTO;
-    });
+    );
 
-    sendEither(res, result);
+    result.fold(
+      (error) => sendEither(res, left(error)),
+      (removed) => {
+        store.commitReservations(removed.reservations);
+        return sendEither(res, right(removed.cancelledDTO));
+      }
+    );
   });
 
   return router;
